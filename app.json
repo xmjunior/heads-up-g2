@@ -1,0 +1,35 @@
+{
+  "package_id": "com.megalab.telegramg2",
+  "name": "Telegram G2",
+  "version": "1.0.0",
+  "edition": "202601",
+  "description": "Telegram messaging client for Even G2 glasses - read and reply to messages via voice and touchpad",
+  "author": "MEGALAB",
+  "entrypoint": "index.html",
+  "min_sdk_version": "0.0.14",
+  "display": {
+    "width": 576,
+    "height": 288,
+    "color_depth": "monochrome-green",
+    "levels": 16
+  },
+  "permissions": [
+    {
+      "name": "g2-microphone",
+      "desc": "Captura de audio por micrófono de las gafas G2 para respuestas por voz a mensajes de Telegram"
+    },
+    {
+      "name": "network",
+      "desc": "Acceso al backend proxy para la API de Telegram y Groq",
+      "whitelist": [
+        "http://127.0.0.1:3000",
+        "http://localhost:3000",
+        "https://telegram-g2-backend.onrender.com"
+      ]
+    }
+  ],
+  "orientation": "portrait",
+  "supported_languages": [
+    "en"
+  ]
+}
