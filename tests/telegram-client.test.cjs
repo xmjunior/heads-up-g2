@@ -120,6 +120,23 @@ test('Telegram not configured (503) is a definite failure, not an unknown delive
   assert.equal(outcome.status, 'failed');
 });
 
+test('pre-flight missing backend access token is a definite failure, never unknown delivery', async () => {
+  const namedError = new Error('Backend access token not configured');
+  namedError.name = 'BackendConfigurationError';
+  const clientA = new clientModule.TelegramClient(async () => {
+    throw namedError;
+  });
+  const outcomeA = await clientA.sendMessage(1, 'OK');
+  assert.equal(outcomeA.status, 'failed');
+  assert.match(outcomeA.error, /Backend access token not configured/);
+
+  const clientB = new clientModule.TelegramClient(async () => {
+    throw new Error('Backend access token not configured');
+  });
+  const outcomeB = await clientB.sendMessage(1, 'OK');
+  assert.equal(outcomeB.status, 'failed');
+});
+
 test('a send timeout with unknown outcome is reported as unknown, never as sent', async () => {
   const client = new clientModule.TelegramClient(
     () => new Promise(() => {}),

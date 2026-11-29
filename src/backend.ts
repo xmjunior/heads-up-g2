@@ -50,10 +50,17 @@ export function isBackendConfigured(): boolean {
   return getAccessToken() !== null;
 }
 
+export class BackendConfigurationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'BackendConfigurationError';
+  }
+}
+
 export async function backendFetch(path: string, init: RequestInit = {}): Promise<Response> {
   const token = getAccessToken();
   if (!token) {
-    throw new Error('Backend access token not configured');
+    throw new BackendConfigurationError('Backend access token not configured');
   }
 
   const headers = new Headers(init.headers);

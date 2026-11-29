@@ -66,8 +66,8 @@ function loadConfig(env = process.env) {
     allowedOrigins: allowedOrigins.length > 0 ? allowedOrigins : DEFAULT_ALLOWED_ORIGINS.slice(),
     host: env.BACKEND_HOST || DEFAULT_HOST,
     port: parsePort(env.BACKEND_PORT ?? env.PORT, DEFAULT_PORT),
-    telegramToken: env.TELEGRAM_BOT_TOKEN || '',
-    groqKey: env.GROQ_API_KEY || '',
+    telegramToken: String(env.TELEGRAM_BOT_TOKEN || '').trim(),
+    groqKey: String(env.GROQ_API_KEY || '').trim(),
     telegramApiHost: env.TELEGRAM_API_HOST || 'api.telegram.org',
     telegramApiPort: parsePort(env.TELEGRAM_API_PORT, 443),
     telegramApiProtocol: parseProtocol(env.TELEGRAM_API_PROTOCOL),
@@ -249,8 +249,8 @@ function createServer(config = loadConfig()) {
   const allowedOrigins = Array.isArray(config.allowedOrigins) && config.allowedOrigins.length > 0
     ? config.allowedOrigins
     : DEFAULT_ALLOWED_ORIGINS.slice();
-  const telegramToken = config.telegramToken || '';
-  const groqKey = config.groqKey || '';
+  const telegramToken = String(config.telegramToken || '').trim();
+  const groqKey = String(config.groqKey || '').trim();
   const telegramApiHost = config.telegramApiHost || 'api.telegram.org';
   const telegramApiPort = parsePort(config.telegramApiPort, 443);
   const telegramApiProtocol = parseProtocol(config.telegramApiProtocol);

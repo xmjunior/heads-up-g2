@@ -2,14 +2,17 @@ import {
   AudioInputSource,
   CreateStartUpPageContainer,
   OsEventTypeList,
+  RebuildPageContainer,
   StartUpPageCreateResult,
   TextContainerProperty,
   waitForEvenAppBridge,
 } from '@evenrealities/even_hub_sdk';
 import { TelegramIntegrationApp } from './App';
+import type { ConnectionStatusInfo } from './App';
 import { backendFetch, configureHeadsUp, getBackendUrl } from './backend';
 import { TelegramClient } from './telegramClient';
 import { EvenHubBridge, TouchEvent, AudioEvent } from './types';
+import { normalizeEvenHubTouchEvent } from './evenhubEvents';
 
 class EvenHubSDKBridge implements EvenHubBridge {
   private touchCallbacks: Set<(e: TouchEvent) => void> = new Set();
@@ -26,65 +29,63 @@ class EvenHubSDKBridge implements EvenHubBridge {
     this.sttProvider = sttProvider;
     this.bridge = await waitForEvenAppBridge();
 
+    const textObjects = [
+      new TextContainerProperty({
+        xPosition: 0,
+        yPosition: 0,
+        width: 576,
+        height: 144,
+        containerID: 1,
+        containerName: 'main-text',
+        content: 'TELEGRAM G2',
+        textColor: 4,
+        isEventCapture: 1,
+      }),
+      new TextContainerProperty({
+        xPosition: 0,
+        yPosition: 144,
+        width: 576,
+        height: 144,
+        containerID: 2,
+        containerName: 'sub-text',
+        content: 'Click to start',
+        textColor: 2,
+        isEventCapture: 0,
+      }),
+    ];
     const startup = new CreateStartUpPageContainer({
       containerTotalNum: 2,
-      textObject: [
-        new TextContainerProperty({
-          containerID: 1,
-          containerName: 'main-text',
-          content: 'TELEGRAM G2',
-          textColor: 4,
-        }),
-        new TextContainerProperty({
-          containerID: 2,
-          containerName: 'sub-text',
-          content: 'Click to start',
-          textColor: 2,
-        }),
-      ],
+      textObject: textObjects,
     });
 
     const result = await this.bridge.createStartUpPageContainer(startup);
-    if (result !== StartUpPageCreateResult.success) {
-      throw new Error(`Failed to create startup page: ${result}`);
+    if (result === StartUpPageCreateResult.invalid) {
+      // EvenHub's create call is one-shot. After Vite HMR, the simulator may
+      // still own the page from the previous module instance. In that case,
+      // rebuild the existing page instead of attempting a second create.
+      const rebuilt = await this.bridge.rebuildPageContainer(
+        new RebuildPageContainer({ containerTotalNum: 2, textObject: textObjects }),
+      );
+      if (!rebuilt) {
+        throw new Error('EvenHub page creation returned invalid and rebuildPageContainer also failed. Fully restart the simulator, then retry.');
+      }
+      console.warn('EvenHub startup page already existed; recovered with rebuildPageContainer.');
+    } else if (result !== StartUpPageCreateResult.success) {
+      throw new Error(`Failed to create startup page: result ${result}`);
     }
 
     // Audio capture begins only when the user chooses to dictate a reply.
     this.bridge.onEvenHubEvent((event: any) => {
-      if (event.sysEvent) {
-        this.handleSysEvent(event.sysEvent);
+      // EvenHub sends single-click as an envelope with eventType omitted
+      // because CLICK_EVENT is protobuf zero. Scrolls can arrive on textEvent.
+      const touchType = normalizeEvenHubTouchEvent(event, OsEventTypeList);
+      if (touchType) {
+        this.touchCallbacks.forEach((cb) => cb({ type: touchType }));
       }
       if (event.audioEvent) {
         this.handleAudioEvent(event.audioEvent);
       }
     });
-  }
-
-  private handleSysEvent(sysEvent: any): void {
-    const eventType = sysEvent.eventType;
-    let touchType: TouchEvent['type'] | null = null;
-
-    switch (eventType) {
-      case OsEventTypeList.CLICK_EVENT:
-        touchType = 'click';
-        break;
-      case OsEventTypeList.DOUBLE_CLICK_EVENT:
-        touchType = 'doubleClick';
-        break;
-      case OsEventTypeList.SCROLL_TOP_EVENT:
-        touchType = 'scrollTop';
-        break;
-      case OsEventTypeList.SCROLL_BOTTOM_EVENT:
-        touchType = 'scrollBottom';
-        break;
-      case OsEventTypeList.LONG_PRESS_EVENT:
-        touchType = 'longPress';
-        break;
-    }
-
-    if (touchType) {
-      this.touchCallbacks.forEach((cb) => cb({ type: touchType }));
-    }
   }
 
   private handleAudioEvent(audioEvent: any): void {
@@ -207,7 +208,9 @@ class EvenHubSDKBridge implements EvenHubBridge {
       containerName: 'main-text',
       content: text,
       textColor: 4,
-    }).catch(() => {});
+    }).catch((err: unknown) => {
+      console.error('EvenHub main text update failed:', err instanceof Error ? `${err.name}: ${err.message}` : String(err));
+    });
   }
 
   setDisplaySubtitle(text: string): void {
@@ -217,7 +220,9 @@ class EvenHubSDKBridge implements EvenHubBridge {
       containerName: 'sub-text',
       content: text,
       textColor: 2,
-    }).catch(() => {});
+    }).catch((err: unknown) => {
+      console.error('EvenHub subtitle update failed:', err instanceof Error ? `${err.name}: ${err.message}` : String(err));
+    });
   }
 
   vibrate(pattern: number[]): void {
@@ -326,7 +331,7 @@ class BackendSTTProvider {
 }
 
 async function main(): Promise<void> {
-  setupConnectionControls();
+  const connectionUI = setupConnectionControls();
   const sttProvider = new BackendSTTProvider();
   const sttEnabled = true;
 
@@ -339,20 +344,41 @@ async function main(): Promise<void> {
     const sdkBridge = new EvenHubSDKBridge();
     await sdkBridge.init(sttProvider);
     bridge = sdkBridge;
-  } catch {
+  } catch (err) {
+    console.error('EvenHub SDK bridge initialization failed; using browser-only fallback:', err);
+    const subtitle = document.getElementById('sub-text');
+    if (subtitle) {
+      subtitle.textContent = `EvenHub bridge unavailable: ${err instanceof Error ? err.message : String(err)}`;
+    }
     browserBridge = new BrowserMockBridge();
     browserBridge.setSTTProvider(sttProvider);
     bridge = browserBridge;
   }
 
   const app = new TelegramIntegrationApp(bridge, sttEnabled, telegramClient, sttProvider);
+  connectionUI.setOnConnect(() => {
+    void app.pollNow();
+  });
+  app.setStatusListener((info) => connectionUI.updateStatus(info));
   if (browserBridge && typeof document !== 'undefined') setupBrowserControls(browserBridge, app);
   await app.init();
 }
 
+interface ConnectionControlsController {
+  setOnConnect: (cb: () => void) => void;
+  updateStatus: (info: ConnectionStatusInfo) => void;
+}
 
-function setupConnectionControls(): void {
-  if (typeof document === 'undefined') return;
+function setupConnectionControls(): ConnectionControlsController {
+  let onConnect: (() => void) | null = null;
+  let submitted = false;
+
+  if (typeof document === 'undefined') {
+    return {
+      setOnConnect: (cb) => { onConnect = cb; },
+      updateStatus: () => {},
+    };
+  }
 
   const form = document.createElement('form');
   form.id = 'connection-setup';
@@ -411,13 +437,29 @@ function setupConnectionControls(): void {
       }
       configureHeadsUp({ backendUrl: parsed.origin, accessToken: tokenInput.value.trim() });
       tokenInput.value = '';
+      submitted = true;
       status.textContent = 'Conexión configurada para esta sesión. Comprobando mensajes…';
+      onConnect?.();
     } catch (error) {
       status.textContent = error instanceof Error ? error.message : 'Configuración no válida';
     }
   });
 
   document.body.appendChild(form);
+
+  return {
+    setOnConnect: (cb) => { onConnect = cb; },
+    updateStatus: (info) => {
+      if (info.ok) {
+        status.textContent = info.pendingCount > 0
+          ? `Conectado · ${info.pendingCount} mensaje(s) pendiente(s) en G2.`
+          : 'Conectado · Escuchando mensajes de Telegram…';
+      } else if (submitted) {
+        const detail = info.error ? ` (${info.error})` : '';
+        status.textContent = `Error al sincronizar con backend${detail}`;
+      }
+    },
+  };
 }
 
 function setupBrowserControls(bridge: BrowserMockBridge, app: TelegramIntegrationApp): void {

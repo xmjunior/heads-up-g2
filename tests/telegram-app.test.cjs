@@ -429,3 +429,90 @@ test('a typed browser fallback reply is persisted and sent without STT', async (
   assert.equal(telegram.sendCalls[0].text, 'Respuesta escrita E2E');
   app.dispose();
 });
+
+test('quick reply before auth fails cleanly as failed (retryable) instead of locking as unknown', async () => {
+  const storage = new MemoryStorage();
+  await seed(storage, [message(80, 'hola g2')]);
+  const bridge = new FakeBridge();
+  const telegram = new FakeTelegram();
+  telegram.sendResult = { status: 'failed', error: 'Backend access token not configured' };
+
+  const app = new appModule.TelegramIntegrationApp(bridge, false, telegram, null, storage);
+  await app.init();
+
+  bridge.touch('click');
+  bridge.touch('scrollTop');
+  await waitFor(() => storage.parsed().reply && storage.parsed().reply.status === 'failed', 'failed status saved');
+  assert.match(bridge.subtitle, /Send failed/);
+  assert.match(bridge.subtitle, /Click: retry/);
+  assert.doesNotMatch(bridge.subtitle, /Delivery unknown/);
+
+  // Once backend token is configured, a single click retries and delivers cleanly.
+  telegram.sendResult = { status: 'sent' };
+  bridge.touch('click');
+  await waitFor(() => telegram.sendCalls.length === 2, 'retry sent');
+  await waitFor(() => storage.parsed().pending.length === 0, 'message cleared after confirmed send');
+  assert.equal(telegram.sendCalls[1].text, 'OK');
+  app.dispose();
+});
+
+test('quick reply refuses to resend a message whose persisted reply is already unknown', async () => {
+  const storage = new MemoryStorage();
+  const inbox = new inboxModule.TelegramInbox(storage);
+  await inbox.acceptUpdates([message(90, 'no duplicar')]);
+  await inbox.setReply({ updateId: 90, text: 'OK', status: 'sending', updatedAt: 100 });
+
+  const bridge = new FakeBridge();
+  const telegram = new FakeTelegram();
+  const app = new appModule.TelegramIntegrationApp(bridge, false, telegram, null, storage);
+  await app.init();
+
+  // After crash recovery, persisted "sending" becomes "unknown".
+  bridge.touch('click');
+  bridge.touch('scrollTop');
+  await sleep(40);
+
+  assert.equal(telegram.sendCalls.length, 0, 'quick reply must never resend an unknown delivery');
+  assert.match(bridge.subtitle, /Delivery unknown - not resent/);
+  assert.match(bridge.subtitle, /Dbl click: back/);
+
+  // New incoming message during unknown state is surfaced visibly and reachable after double click.
+  telegram.updates = [message(91, 'nuevo mensaje real')];
+  await app.pollNow();
+  await waitFor(() => storage.parsed().pending.length === 2, 'new message received');
+  assert.match(bridge.subtitle, /\+1 new/);
+
+  bridge.touch('doubleClick');
+  await waitFor(() => bridge.mainText === 'no duplicar', 'returned to reading');
+  assert.match(bridge.subtitle, /\(1\/2\)/);
+  app.dispose();
+});
+
+test('status listener receives poll success and failure updates', async () => {
+  const storage = new MemoryStorage();
+  const bridge = new FakeBridge();
+  const telegram = new FakeTelegram();
+  const events = [];
+
+  const app = new appModule.TelegramIntegrationApp(bridge, false, telegram, null, storage);
+  app.setStatusListener((info) => events.push(info));
+  await app.init();
+
+  await waitFor(() => events.length >= 1, 'initial poll status reported');
+  assert.equal(events[0].ok, true);
+  assert.equal(events[0].pendingCount, 0);
+
+  telegram.getUpdates = async () => { throw new Error('HTTP 401'); };
+  const originalConsoleError = console.error;
+  console.error = () => {};
+  try {
+    await app.pollNow();
+  } finally {
+    console.error = originalConsoleError;
+  }
+
+  const last = events[events.length - 1];
+  assert.equal(last.ok, false);
+  assert.match(last.error, /HTTP 401/);
+  app.dispose();
+});

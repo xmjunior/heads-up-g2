@@ -39,6 +39,14 @@ function isUnknownHttpStatus(status: number): boolean {
   return status >= 500;
 }
 
+function isPreFlightConfigError(err: unknown): boolean {
+  // Local pre-flight errors occur before any HTTP request leaves the client,
+  // so Telegram definitely did not receive the message.
+  if (!(err instanceof Error)) return false;
+  if (err.name === 'BackendConfigurationError') return true;
+  return /backend access token not configured/i.test(err.message);
+}
+
 async function withTimeout<T>(
   timeoutMs: number,
   externalSignal: AbortSignal | undefined,
@@ -161,6 +169,9 @@ export class TelegramClient {
         };
       });
     } catch (err) {
+      if (isPreFlightConfigError(err)) {
+        return { status: 'failed', error: describeError(err) };
+      }
       // A timeout or transport failure means the request may or may not have
       // reached Telegram. The caller must never auto-resend or claim delivery.
       return { status: 'unknown', error: describeError(err) };

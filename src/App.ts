@@ -17,6 +17,12 @@ interface STTProvider {
   transcribe(audioBase64: string): Promise<string | null>;
 }
 
+export interface ConnectionStatusInfo {
+  ok: boolean;
+  pendingCount: number;
+  error?: string;
+}
+
 type AppState = 'menu' | 'reading' | 'replying' | 'result';
 
 export class TelegramIntegrationApp {
@@ -27,6 +33,7 @@ export class TelegramIntegrationApp {
   private telegram: TelegramClient | null;
   private inbox: TelegramInbox;
   private poller: TelegramPoller | null = null;
+  private statusListener: ((info: ConnectionStatusInfo) => void) | null = null;
   private currentMessageIndex: number = 0;
   private currentMessage: TelegramMessage | null = null;
   private replyText: string = '';
@@ -93,6 +100,14 @@ export class TelegramIntegrationApp {
 
   dispose(): void {
     this.poller?.stop();
+  }
+
+  setStatusListener(listener: ((info: ConnectionStatusInfo) => void) | null): void {
+    this.statusListener = listener;
+  }
+
+  pollNow(): Promise<void> {
+    return this.poller ? this.poller.pollOnce() : Promise.resolve();
   }
 
   private get pending(): TelegramMessage[] {
@@ -206,6 +221,7 @@ export class TelegramIntegrationApp {
   private handlePollResult(result: AcceptUpdatesResult): void {
     const hadSyncError = this.syncError.length > 0;
     this.syncError = '';
+    this.statusListener?.({ ok: true, pendingCount: this.pending.length });
 
     if (result.accepted.length === 0 && !result.persisted) {
       if (hadSyncError) this.render();
@@ -218,7 +234,13 @@ export class TelegramIntegrationApp {
   }
 
   private handlePollError(err: unknown): void {
-    console.error('Telegram polling failed:', err);
+    // Error instances serialize as {} in the EvenHub Simulator console.
+    // Log a plain string so HTTP status, auth, CORS and network failures remain observable.
+    const detail = err instanceof Error
+      ? `${err.name}: ${err.message || '(no message)'}`
+      : String(err);
+    console.error(`Telegram polling failed: ${detail}`);
+    this.statusListener?.({ ok: false, pendingCount: this.pending.length, error: detail });
     if (err instanceof InboxStorageError) {
       this.storageError = 'Storage error - messages kept';
     } else {
@@ -364,6 +386,20 @@ export class TelegramIntegrationApp {
     if (this.busy || !this.currentMessage || !this.telegram) return;
 
     const updateId = this.currentMessage.update_id;
+    const existingReply = this.inbox.reply;
+    if (
+      existingReply &&
+      existingReply.updateId === updateId &&
+      (existingReply.status === 'unknown' || existingReply.status === 'sending')
+    ) {
+      this.replyText = existingReply.text;
+      this.replyStatus = existingReply.status;
+      this.replyError = existingReply.error ?? '';
+      this.state = 'replying';
+      this.render();
+      return;
+    }
+
     const chatId = this.currentMessage.message.chat.id;
 
     this.busy = true;
@@ -593,10 +629,11 @@ export class TelegramIntegrationApp {
     const sender = msg.from?.first_name || 'Unknown';
     const text = msg.text || '(no text)';
     const displayText = text.length > 40 ? text.substring(0, 37) + '...' : text;
+    const queue = this.pending.length > 1 ? ` (${this.currentMessageIndex + 1}/${this.pending.length})` : '';
     const suffix = this.storageError ? ` | ${this.storageError}` : '';
 
     b.setDisplayText(displayText, 'center');
-    b.setDisplaySubtitle(`From: ${sender} | Scroll up: OK | Scroll down: Thanks${suffix}`);
+    b.setDisplaySubtitle(`From: ${sender}${queue} | Scroll up: OK | Scroll down: Thanks${suffix}`);
   }
 
   private renderReplying(b: any): void {
@@ -612,16 +649,17 @@ export class TelegramIntegrationApp {
     }
 
     if (this.replyStatus === 'unknown') {
+      const extra = this.pending.length > 1 ? ` | +${this.pending.length - 1} new` : '';
       b.setDisplayText(preview || 'Reply draft', 'center');
-      b.setDisplaySubtitle('Delivery unknown - not resent');
+      b.setDisplaySubtitle(`Delivery unknown - not resent | Dbl click: back${extra}`);
       return;
     }
 
     if (this.replyStatus === 'failed') {
       const error = this.replyError || 'Send failed';
-      const detail = error.length > 34 ? error.substring(0, 31) + '...' : error;
+      const detail = error.length > 28 ? error.substring(0, 25) + '...' : error;
       b.setDisplayText(preview || 'Reply draft', 'center');
-      b.setDisplaySubtitle(`Send failed: ${detail}`);
+      b.setDisplaySubtitle(`Send failed: ${detail} | Click: retry`);
       return;
     }
 

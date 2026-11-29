@@ -1,92 +1,120 @@
 # Telegram G2 — MEGALAB OMEGA
 
-A glanceable, user-controlled Telegram bot inbox prototype for Even G2 smart glasses.
+A glanceable, user-controlled Telegram bot inbox for **Even G2** smart glasses built with the **Even Hub SDK**.
 
-## What it does
+Designed around *"Design for a Glance"*: short monochrome display layout (`576x288`), single-gesture quick replies (`OK` / `Thanks`), durable local inbox state, strict duplicate-send protection, and an authenticated HTTPS backend proxy that keeps all upstream secrets off the glasses.
 
-- Displays text messages delivered to a dedicated Telegram bot (and supported group messages the bot is allowed to receive).
-- Shows sender and a short message preview on the G2 monochrome display.
-- Uses touch input to navigate the inbox. The displayed `OK` and `Thanks` quick-reply gestures send those preset replies immediately when selected.
-- Supports composing a custom reply after a long press; a subsequent click sends the displayed draft. Voice transcription is optional and requires a configured Groq key on the backend.
-- Persists the inbox, update offset and reply status locally. If delivery outcome is unknown, the app does not automatically retry or claim success.
-- Includes a browser-only mock with typed input for development. That browser fallback is not evidence of typed input working in the Even Hub simulator or on hardware.
+> **Telegram scope:** This app receives and replies to messages delivered to a dedicated Telegram bot (`@BotFather`) under Telegram Bot API rules. It does **not** mirror a user's personal Telegram account inbox or unrelated private chats.
 
-**Telegram scope:** this is a Telegram Bot API client for messages delivered to its dedicated bot. It does not mirror a user's personal Telegram inbox, notifications or all private chats. Group visibility follows Telegram bot privacy and membership rules.
+---
 
 ## Architecture
 
 ```text
-Telegram Bot API <-> Node.js backend proxy (HTTPS)
-                           ^
-                           | authenticated HTTPS
-                           v
-                 Even Hub WebView / G2 app
-                  (TypeScript + Vite + SDK)
+Telegram Bot API <---> Authenticated Node.js HTTPS Proxy (server.cjs / Render)
+                                     ^
+                                     | Bearer BACKEND_ACCESS_TOKEN + strict CORS
+                                     v
+                     Even Hub WebView / Even G2 App
+                      (TypeScript + Vite + SDK 0.0.14)
 ```
 
-Telegram and Groq credentials belong only in private backend environment variables. The frontend uses a separate `BACKEND_ACCESS_TOKEN`, entered at runtime; never confuse it with the Telegram bot token.
+- **`src/main.ts`** — Even Hub SDK bridge (`CreateStartUpPageContainer`, `RebuildPageContainer` HMR recovery, `textContainerUpgrade`, `shutDownPageContainer`), session-only connection form with immediate poll trigger and live sync status, plus a browser-only mock fallback for local dev.
+- **`src/evenhubEvents.ts`** — Normalizes Even Hub `sysEvent` and `textEvent` touch inputs, handling protobuf zero-value omission for `CLICK_EVENT = 0` and prioritizing explicit double-click, long-press, and scroll gestures.
+- **`src/App.ts`** — State machine (`menu` → `reading` → `replying` → `result`), queue position indicator `(i/N)`, quick replies (`Scroll Up` → `OK`, `Scroll Down` → `Thanks`), voice dictation hook (optional Groq STT), duplicate-send guard across both custom and quick replies, and actionable recovery hints on `failed` / `unknown` delivery states.
+- **`src/telegramClient.ts` & `src/backend.ts`** — Authenticated proxy transport distinguishing pre-flight local config errors (`BackendConfigurationError` → retryable `failed`) from uncertain transport/timeout/`5xx` outcomes (`unknown` — never auto-resent).
+- **`src/telegramInbox.ts`** — Durable local queue, Telegram update `offset`, and persisted reply state (`heads-up.telegram.state.v1`). Persists before advancing offset; never stores credentials.
+- **`server.cjs`** — Zero-dependency Node.js HTTPS/HTTP proxy requiring `BACKEND_ACCESS_TOKEN` (timing-safe comparison) and explicit `ALLOWED_ORIGINS` CORS enforcement.
+- **`scripts/preflight.cjs`** — Automatic pre-startup diagnostic verifying Node.js, `.env` mandatory variables, token separation (never printing secrets), local dependencies, ports `3000`/`5173`/`9898`, `/api/health`, Telegram `getMe`, and webhook absence (`getWebhookInfo`, never calling `getUpdates`).
+
+---
 
 ## Requirements
 
-- Node.js 22+ and npm.
-- A Telegram bot created with `@BotFather`.
-- A backend server reachable over HTTPS for real Telegram use.
-- Backend environment variables:
-  - `TELEGRAM_BOT_TOKEN` — required.
-  - `BACKEND_ACCESS_TOKEN` — required; use a random value of at least 32 bytes.
-  - `GROQ_API_KEY` — optional, only for speech transcription.
-  - `ALLOWED_ORIGINS` — exact origins allowed to call the backend; do not use `*` in production.
-  - `BACKEND_HOST=0.0.0.0` and platform-provided `PORT` when deployed.
+- **Node.js 22+** and `npm`
+- A dedicated Telegram bot token from `@BotFather` (with no active webhook so `getUpdates` works)
+- `BACKEND_ACCESS_TOKEN` (random secret, minimum 16 chars; recommended 32+ random bytes, **distinct** from `TELEGRAM_BOT_TOKEN`)
+- `GROQ_API_KEY` *(optional — only needed for voice transcription; reading and `OK`/`Thanks` quick replies work without Groq)*
 
-## Local development
+---
 
-1. Clone/download this repository and open its root directory.
-2. Run `npm ci`.
-3. Copy `.env.example` to `.env` and enter local test credentials. Never commit `.env`.
-4. Start the backend: `npm run backend`.
-5. Start Vite in another terminal: `npm run dev -- --host 127.0.0.1`.
-6. Open `http://127.0.0.1:5173`; enter the backend URL and `BACKEND_ACCESS_TOKEN` in the connection form.
-7. Start the dedicated Telegram bot and send it a message from a test account you control.
+## Quick Start (Local + Even Hub Simulator)
 
-## Even Hub simulator (Windows helper)
+1. Install pinned dependencies:
+   ```bash
+   npm ci
+   ```
+2. Configure environment locally (never commit `.env`):
+   ```bash
+   cp .env.example .env
+   ```
+   Fill in `BACKEND_ACCESS_TOKEN` and `TELEGRAM_BOT_TOKEN` (`GROQ_API_KEY` optional).
+3. Run the automatic preflight check:
+   ```bash
+   npm run preflight
+   ```
+4. Start the local authenticated backend proxy (runs preflight automatically):
+   ```bash
+   npm run backend
+   ```
+5. Launch Vite + official Even Hub Simulator:
+   - On Windows: double-click `SIMULAR_G2_WINDOWS.cmd` (runs preflight, checks port `5173`, verifies `Telegram G2` HTML, and opens `evenhub-simulator` with `--automation-port 9898`).
+   - Or manually: `npm run dev -- --host 127.0.0.1 --strictPort` and `npm run sim`.
+6. In the simulator web panel, enter the backend URL (`http://127.0.0.1:3000` locally, or your deployed HTTPS Render URL) and your private `BACKEND_ACCESS_TOKEN` (ephemeral in memory; never enter the Telegram bot token). Click **Conectar**.
+7. Send a message to your bot in Telegram and use the G2 touchpad controls:
+   - **Click**: open pending messages / mark read / retry a `failed` reply
+   - **Scroll Up**: send quick reply `OK`
+   - **Scroll Down**: send quick reply `Thanks`
+   - **Long Press**: open reply mode (or exit from menu)
+   - **Double Click**: dismiss draft / return to reading (including clearing `Delivery unknown - not resent`)
 
-On Windows, double-click `SIMULAR_G2_WINDOWS.cmd`. It reuses installed dependencies or runs `npm ci`, starts Vite and opens the Even Hub simulator with its HTTP automation API on port 9898. Keep both terminal windows open. In the app, enter the HTTPS backend origin and the private `BACKEND_ACCESS_TOKEN` yourself. Never put a secret in the repository, screenshots or video.
+---
 
-The simulator is useful for layout and application-flow testing without glasses. It does not execute a packaged `.ehpk` and is not a hardware test or reviewer-parity test. See the [official Even testing modes](https://hub.evenrealities.com/docs/test).
-
-## Tests and build
+## Tests, Build & `.ehpk` Packaging
 
 ```bash
-npm test
-npm run build
+npm test         # 66 automated unit & integration tests
+npm run build    # TypeScript check + Vite production bundle
 ```
 
-The simulator helper and package scripts use the dependency versions pinned in `package-lock.json`.
+To build a production HTTPS `.ehpk` (SDK `0.0.14`):
+```powershell
+COMPILAR_G2_WINDOWS.cmd
+```
+Or:
+```bash
+VITE_BACKEND_URL=https://your-backend.onrender.com npm run build
+npx --no-install evenhub pack app.json dist --sdk-ver 0.0.14 -o telegram-g2.ehpk
+```
 
-## Security and limitations
+See also [`EJECUCION_COMPETICION.md`](EJECUCION_COMPETICION.md) for the concise Spanish execution guide.
 
-- Backend endpoints require the separate access token. Keep Telegram/Groq credentials server-side.
-- Replies require an explicit user gesture. A quick-reply gesture sends its preset text; custom replies are shown as a draft before the send gesture.
-- A network timeout or uncertain Telegram response is treated as unknown and is not automatically resent.
-- Groq speech-to-text is optional; do not claim voice works unless the backend key and live audio path have been tested.
-- The bot only receives messages Telegram delivers to it. It is not a personal-account notification mirror.
-- CORS should allow only the actual local/Even Hub origins in use. Never broaden to all origins merely to bypass a connection error.
-- Simulator rendering, audio, lifecycle and input can differ from physical G2 hardware.
+---
 
-## Validation status (29 Nov 2026)
+## Verification Status (29 Nov 2026)
 
-- 51 local functional tests passed in the coordination environment.
-- One additional manifest test could not run there because the Even Hub SDK dependency was unavailable: package installation timed out due to DNS/network resolution. This is an environment limitation, not a passing test.
-- A Windows build receipt dated 27 Nov reports successful dependency install, tests, TypeScript/Vite build and official EvenHub packaging for a 48,784-byte `.ehpk`; its SHA-256 was independently matched to the supplied receipt. That receipt does not prove the current simulator UI flow.
-- Backend Telegram Bot API authentication, receive, test reply and acknowledgement were recorded as passing on 27 Nov. Current live backend health and the full app UI-to-Telegram flow have not been independently rechecked in this environment.
-- The integrated simulator journey, authentic demo video and official hackathon submission receipt remain unverified here.
+| Check | Status | Notes |
+|---|---|---|
+| Automated test suite (`npm test`) | **PASS (66/66)** | Covers backend auth/CORS, inbox durability, duplicate-send protection, EventHub input normalization, pre-flight error classification, launcher contract, manifest, and preflight script |
+| TypeScript + Vite production build | **PASS** | Compiled cleanly with `VITE_BACKEND_URL=https://telegram-g2-backend.onrender.com` |
+| Official `.ehpk` pack (SDK `0.0.14`) | **PASS** | Valid `EHPK` header (`49,617` bytes), zero secrets; see [`BUILD_RECEIPT_G2_29NOV2026.txt`](BUILD_RECEIPT_G2_29NOV2026.txt) |
+| Deployed Render HTTPS backend | **PASS** | Verified `/api/health` (`200`), strict CORS (`200` allowed origins / `403` unknown), auth (`401` without token / `200` authenticated `getUpdates` / `400` payload validation on `sendMessage`) |
+| Real bidirectional flow in **Even Hub Simulator** | **PASS** | Real Telegram messages received on Glasses Display (`@MegalabHeadsUpG2Bot`), `OK` quick reply delivered to real Telegram (`200 OK` in `880 ms`), queue advanced, pre-auth failure verified retryable instead of locking in `unknown` |
+| Physical Even G2 hardware | **Not tested** | Validated on the official desktop Even Hub Simulator; no physical glasses available during build week |
 
-Do not describe the app as fully E2E verified until a continuous test demonstrates: real Telegram message → G2 app in simulator → user action → actual Telegram reply → success shown in the app.
+---
 
-## Pre-existing components and hackathon work
+## Pre-existing Components & Build-Week Provenance (Before Nov 23 Disclosure)
 
-The project uses pre-existing public technologies and APIs: Node.js, TypeScript, Vite, Even Hub SDK/CLI/simulator, Telegram Bot API and (optionally) Groq speech-to-text. Their own licences and service terms remain applicable. The project-specific Telegram inbox, backend proxy, G2 interface, persistence and test code are supplied in this repository snapshot. The submission team should confirm the exact source chronology against its local Git/files before submitting; do not claim that third-party libraries or APIs were created during the hackathon.
+See [`BUILD_WEEK_PROVENANCE.md`](BUILD_WEEK_PROVENANCE.md). The following third-party components and APIs existed **before November 23, 2026** and are standard external dependencies (not claimed as original hackathon work): `@evenrealities/even_hub_sdk`, `@evenrealities/evenhub-cli`, `@evenrealities/evenhub-simulator`, Node.js, TypeScript, Vite, Telegram Bot API, optional Groq Whisper API, and Render HTTPS hosting. All Telegram G2 application source, proxy, persistence, input normalization, preflight tooling, and tests were authored and refined during the **November 23–29, 2026** build week.
+
+## Security
+
+- Credentials (`TELEGRAM_BOT_TOKEN`, `GROQ_API_KEY`) live exclusively on the backend server.
+- Frontend access uses a separate ephemeral `BACKEND_ACCESS_TOKEN` entered at runtime; never persisted to disk or bundled into `.ehpk`.
+- Uncertain delivery outcomes (`unknown`) never auto-resend.
+- Strict CORS origin allowlist (never `*` in production).
 
 ## License
 
-Original project files are offered under the MIT License in `LICENSE`. Third-party packages, services and APIs are governed by their own terms and licences.
+MIT — see [`LICENSE`](LICENSE).

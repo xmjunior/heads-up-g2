@@ -1,0 +1,13 @@
+MEGALAB OMEGA - TELEGRAM G2 - COMPETITION PACKAGE RECEIPT (NOT YET SUBMITTED)
+UTC: 2026-11-29 17:34:56Z
+Production HTTPS backend configured in build: https://telegram-g2-backend.onrender.com
+EHPK filename: MEGALAB_HEADS_UP_G2_HTTPS_29NOV2026.ehpk
+EHPK size bytes: 49617
+EHPK SHA256: f2edb651b890376d5e3625041f6a8f1608d1309e5701df3cab1e900af0721580
+npm test: PASS (66/66)
+tsc && vite build: PASS
+evenhub pack (SDK 0.0.14): PASS (magic EHPK verified)
+Preflight check (scripts/preflight.cjs): INCLUDED
+Bidirectional validation: PASS on EvenHub Simulator + real Telegram Bot API (@MegalabHeadsUpG2Bot)
+Physical Even G2 hardware: NOT TESTED in this session
+Security: NO .env, NO Telegram bot token, NO BACKEND_ACCESS_TOKEN, NO GROQ_API_KEY included.
